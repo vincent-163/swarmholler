@@ -304,7 +304,8 @@ def import_byteoffsets_zst(path: Path, inventory_path: Path) -> int:
                 if not re.fullmatch(r"[0-9a-f]{32}", md5):
                     continue
                 tname = str(
-                    meta.get("torrent_name")
+                    meta.get("torrent_filename")
+                    or meta.get("torrent_name")
                     or meta.get("torrent")
                     or meta.get("filename")
                     or ""
@@ -312,15 +313,30 @@ def import_byteoffsets_zst(path: Path, inventory_path: Path) -> int:
                 ref = inv.get(tname) or inv.get(tname + ".torrent")
                 if not ref:
                     continue
-                off = meta.get("offset") or meta.get("byte_offset") or meta.get("start")
-                length = meta.get("length") or meta.get("size") or meta.get("byte_length")
-                if off is None or length is None:
+                off = (
+                    meta.get("byte_start")
+                    if meta.get("byte_start") is not None
+                    else meta.get("offset")
+                    if meta.get("offset") is not None
+                    else meta.get("byte_offset")
+                    if meta.get("byte_offset") is not None
+                    else meta.get("start")
+                )
+                length = (
+                    meta.get("byte_length")
+                    if meta.get("byte_length") is not None
+                    else meta.get("length")
+                    if meta.get("length") is not None
+                    else meta.get("size")
+                )
+                if off is None:
                     continue
                 try:
-                    off_i, len_i = int(off), int(length)
+                    off_i = int(off)
+                    len_i = int(length) if length is not None else 0
                 except (TypeError, ValueError):
                     continue
-                if off_i < 0 or len_i <= 0:
+                if off_i < 0 or len_i < 0:
                     continue
                 ext = str(meta.get("extension") or "").strip().lower()[:12]
                 batch.append((bytes.fromhex(md5), ref[0], ref[1], off_i, len_i, ext))
