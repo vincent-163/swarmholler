@@ -46,7 +46,7 @@ def build_magnet(entry: dict) -> str:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--inventory", type=Path, default=DEFAULT_INVENTORY)
-    parser.add_argument("--category", default="anna-all")
+    parser.add_argument("--category", default="anna")
     parser.add_argument("--save-path", default="/mnt/disk/annas-archive/ator")
     parser.add_argument("--batch-size", type=int, default=250)
     parser.add_argument(

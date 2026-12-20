@@ -81,8 +81,18 @@ def record_pinned_pieces(
             )
 
 
+def record_pinned_torrent(
+    btih: str,
+    *,
+    reason: str = "metadata",
+    db_path: Path | None = None,
+) -> None:
+    """Pin an ENTIRE torrent (sentinel piece_idx = -1) at highest priority (7) and exempt from GC."""
+    record_pinned_pieces(btih, -1, -1, reason=reason, db_path=db_path)
+
+
 def load_pinned_pieces(db_path: Path | None = None) -> dict[str, set[int]]:
-    """Return `{btih: {piece_idx, ...}}` for all historically pinned Swarmholler pieces."""
+    """Return `{btih: {piece_idx, ...}}` for all historically pinned pieces (`-1` = whole torrent)."""
     path = db_path or pins_db_path()
     if not path.is_file():
         return {}

@@ -88,9 +88,13 @@ def compute_desired_prio_rle(
     has_peer_observations: bool,
     tracker_seeds: int,
 ) -> list[list[int]]:
-    """Compute compact RLE `[[start, end, prio], ...]` from peer counts and Swarmholler pins."""
+    """Compute compact RLE `[[start, end, prio], ...]` from peer counts and Swarmholler/metadata pins."""
     if num_pieces <= 0:
         return []
+
+    # Sentinel -1 means the ENTIRE torrent is pinned (e.g. metadata torrents) -> Highest (7)
+    if -1 in pinned:
+        return [[0, num_pieces - 1, PRIO_MAX]]
 
     if not has_peer_observations:
         # No connected peers observed recently: use tracker seed count as safe prior
@@ -407,6 +411,8 @@ class AnnaMaintainer:
             num_pieces = int(pp_resp.get("num_pieces", 0))
             counts = expand_ranges_to_counts(cache, num_pieces)
             pinned = pins_by_hash.get(btih, set())
+            if -1 in pinned:
+                continue
 
             for p in prunable:
                 pidx = int(p["index"])
@@ -464,7 +470,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--categories",
-        default="ator-hmsmr,anna-all",
+        default="anna",
         help="Comma-separated rust-qbit categories managed by this daemon",
     )
     parser.add_argument("--disk-path", default="/mnt/disk")
