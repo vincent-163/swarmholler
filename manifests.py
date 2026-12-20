@@ -1,23 +1,17 @@
 """Opt-in metadata-only BitTorrent client. No book payloads."""
 
-import os
 import re
 import subprocess
 import tempfile
 from pathlib import Path
 
+from bencode_torrent import parse_torrent_file
+import qbit_backend
+
 
 def verify(path, btih):
-    output = subprocess.check_output(
-        ["aria2c", "--no-conf", "--show-files=true", str(path.resolve())],
-        env={**os.environ, "LC_ALL": "C"},
-        timeout=45,
-    )
-    hashes = re.findall(rb"^Info Hash: ([0-9a-fA-F]{40})$", output, re.M)
-    if [h.decode().lower() for h in hashes] != [btih]:
-        raise ValueError("Torrent infohash mismatch")
-
-    return output
+    manifest = parse_torrent_file(path, expected_btih=btih)
+    return manifest.to_aria2_listing()
 
 
 def retrieve(btih, folder, name, peers=False):
@@ -27,6 +21,20 @@ def retrieve(btih, folder, name, peers=False):
     result = folder / (btih + ".torrent")
     if result.exists():
         return result
+    # Prefer local rust-qbit / BT_backup when configured (works offline & avoids Wayback limits)
+    if qbit_backend.backend_mode() == "qbit" and qbit_backend.QBitConfig.from_env() is not None:
+        client = qbit_backend.get_client()
+        with tempfile.TemporaryDirectory(dir=folder) as temp:
+            tmp = Path(temp) / (btih + ".torrent")
+            try:
+                client.fetch_manifest(btih, tmp, timeout=90 if peers else 20)
+                verify(tmp, btih)
+                tmp.replace(result)
+                return result
+            except Exception:
+                if peers:
+                    raise
+                # Fall through to Wayback archive if torrent wasn't already cached locally
     with tempfile.TemporaryDirectory(dir=folder) as temp:
         if not peers:
             if re.fullmatch(r"pilimi-zlib2?-[0-9]+-[0-9]+[.]torrent", name):

@@ -60,18 +60,24 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def _host_allowed(self):
+        host = self.headers.get("Host") or ""
+        port = self.server.server_port
+        if getattr(self.server, "bind_host", "127.0.0.1") in ("127.0.0.1", "localhost"):
+            return host in (f"127.0.0.1:{port}", f"localhost:{port}")
+        # When explicitly bound to a LAN interface (e.g. 0.0.0.0), require non-empty Host
+        # matching the bound port (or no port for reverse proxies).
+        return bool(host) and (host.endswith(f":{port}") or ":" not in host)
+
     def do_POST(self):
-        # A same-origin user action is required for a metered online query.
-        host = self.headers.get("Host")
+        # A same-origin user action is required for downloads and online queries.
+        host = self.headers.get("Host") or ""
+        origin = self.headers.get("Origin") or ""
         if (
-            host
-            not in (
-                f"127.0.0.1:{self.server.server_port}",
-                f"localhost:{self.server.server_port}",
-            )
-            or self.headers.get("Origin") != "http://" + host
+            not self._host_allowed()
+            or origin not in ("http://" + host, "https://" + host)
             or self.path not in ("/archive", "/save")
-            or self.headers.get("Content-Type") != "application/json"
+            or not (self.headers.get("Content-Type") or "").startswith("application/json")
         ):
             return self.send_error(403)
         try:
@@ -112,15 +118,32 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(data)
 
     def do_GET(self):
-        if self.headers.get("Host") not in (
-            f"127.0.0.1:{self.server.server_port}",
-            f"localhost:{self.server.server_port}",
-        ):
+        if not self._host_allowed():
             return self.send_error(403)
         u = urlsplit(self.path)
         if u.path == "/":
             body = (ROOT / "index.html").read_bytes()
             mime = "text/html"
+        elif u.path.startswith("/downloads/"):
+            fname = u.path.removeprefix("/downloads/")
+            if not re.fullmatch(r"[0-9a-f]{32}\.[a-z0-9.]{1,12}", fname):
+                return self.send_error(404)
+            fpath = ROOT / "downloads" / fname
+            if not fpath.is_file() or fpath.is_symlink():
+                return self.send_error(404)
+            with fpath.open("rb") as stream:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(stream.seek(0, 2)))
+                self.send_header(
+                    "Content-Disposition",
+                    f'attachment; filename="{fname}"',
+                )
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.end_headers()
+                stream.seek(0)
+                shutil.copyfileobj(stream, self.wfile)
+            return
         elif u.path == "/status":
             import inventory
 
@@ -204,6 +227,7 @@ if __name__ == "__main__":
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--serve", action="store_true")
     parser.add_argument("--open", action="store_true")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind address for --serve")
     parser.add_argument("--port", type=int, default=8743)
     parser.add_argument(
         "--manifest",
@@ -381,8 +405,9 @@ if __name__ == "__main__":
     if args.scry and (args.serve or args.open):
         parser.error("--scry is CLI only")
     if args.serve or args.open:
-        server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-        url = f"http://127.0.0.1:{server.server_port}/"
+        server = ThreadingHTTPServer((args.host, args.port), Handler)
+        server.bind_host = args.host
+        url = f"http://{args.host}:{server.server_port}/"
         print(url, flush=True)
         if args.open:
             webbrowser.open(url)

@@ -51,4 +51,21 @@ A catalog hit can outlive every seed. The hash tells you whether you got the exp
 
 Open **Local index coverage** in the browser or run `python3 inventory.py` to see what’s actually on your machine. The collections overlap. Adding up their row counts will give you an impressively wrong answer.
 
+## rust-qbit Piece-Selective Backend & Local Anna's Archive Index (Fork Extensions)
+
+This fork extends Swarmholler with:
+
+- **Pure-Python `.torrent` parser (`bencode_torrent.py`)**: Verifies v1 SHA-1 infohashes, indexes file entries, and computes exact piece ranges without requiring `aria2c`.
+- **Piece-selective `rust-qbit` backend (`qbit_backend.py`)**: Connects to [`rust-qbit`](https://github.com/vincent-163/rust-qbit) (using `/api/v2/torrents/piecePrio` and `/api/v2/torrents/pieceData`) so downloading a single book—or even a sub-file byte range inside a multi-GB `.tar` archive—fetches **only the overlapping pieces** and streams verified bytes directly. Reuses torrents already running in `rust-qbit` and checks local `BT_backup/` for instant manifest lookups.
+- **Local Anna's Archive metadata & tar byte-offset connector (`aa_local.py`)**:
+  - Import `annas_archive_meta__aacid__*.jsonl.seekable.zst` dumps into an offline SQLite FTS5 catalog (`aa_meta.db`):
+    ```sh
+    python3 aa_local.py import-zst /path/to/annas_archive_meta__*.jsonl.seekable.zst
+    ```
+  - Import `torrents_byteoffsets_records` into `byteoffsets.db`, or point `pilimi_derived_dir` at `pilimi-zlib2-derived/` (`*.tar.index.sqlite`) for sub-file byte-offset piece selection.
+  - Optional live search against a locally deployed Anna's Archive Elasticsearch endpoint (`SWARMHOLLER_AA_URL`).
+- **LAN Web UI hosting**: Run `./swarmholler --serve --host 0.0.0.0 --port 8743` with direct browser download links (`/downloads/<md5>.<ext>`).
+
+Configure via environment variables (`SWARMHOLLER_QBIT_URL`, `SWARMHOLLER_QBIT_USER`, `SWARMHOLLER_QBIT_PASS`, `SWARMHOLLER_BT_BACKUP_DIR`, `SWARMHOLLER_PILIMI_DERIVED_DIR`, `SWARMHOLLER_AA_URL`) or a git-ignored `swarmholler.local.json` file.
+
 Swarmholler is an independent project unaffiliated with Anna’s Archive.

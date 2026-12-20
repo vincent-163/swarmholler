@@ -44,11 +44,11 @@ def save(args, search):
             path = retrieval.download(cached_manifest(hit), hit, DOWNLOADS)
         else:
             raise ValueError("Unknown retrieval method")
-        return {"path": str(path)}
-    except subprocess.TimeoutExpired:
+        return {"path": str(path), "download_url": "/downloads/" + Path(path).name}
+    except (subprocess.TimeoutExpired, TimeoutError):
         return {"error": "Transfer timed out. Try again later."}
-    except subprocess.SubprocessError:
-        return {"error": "Transfer failed. Check aria2c and peer availability."}
+    except (subprocess.SubprocessError, RuntimeError) as exc:
+        return {"error": f"Transfer failed: {exc}"}
     except (ValueError, FileExistsError, OSError) as exc:
         return {"error": str(exc)}
     finally:

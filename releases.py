@@ -64,6 +64,7 @@ def native_releases(hit):
 def cached_manifest(hit, peers=False):
     from gather_manifests import CACHE, fetch
     from manifests import retrieve
+    import qbit_backend
 
     name = hit["name"]
     path = INVENTORY.parent / Path(name).name
@@ -72,6 +73,20 @@ def cached_manifest(hit, peers=False):
     target = CACHE / (hit["btih"] + ".torrent")
     if target.is_file():
         return target
+    cfg = qbit_backend.QBitConfig.from_env()
+    if cfg and cfg.bt_backup_dir:
+        local_tor = Path(cfg.bt_backup_dir) / (hit["btih"] + ".torrent")
+        if local_tor.is_file():
+            return local_tor
+    if cfg and qbit_backend.backend_mode() == "qbit":
+        try:
+            client = qbit_backend.get_client()
+            info = client.get_torrent(hit["btih"])
+            if info and info.get("has_metadata"):
+                CACHE.mkdir(exist_ok=True)
+                return client.fetch_manifest(hit["btih"], target, timeout=20)
+        except Exception:
+            pass
     release = ref(hit["btih"] + ".torrent")
     if not peers and release and release["btih"] == hit["btih"]:
         CACHE.mkdir(exist_ok=True)

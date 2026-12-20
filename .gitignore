@@ -17,3 +17,5 @@ downloads/
 .swarmholler-*/
 aa-index/
 .venv-bundle/
+swarmholler.local.json
+.mas-folder.json

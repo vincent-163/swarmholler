@@ -9,62 +9,35 @@ actual downloaded bytes have also been verified.
 
 import argparse
 import json
-import os
 import re
 import sqlite3
-import subprocess
 import sys
 from contextlib import closing
 from pathlib import Path
 
+from bencode_torrent import parse_torrent_file
+
 DB = Path(__file__).resolve().with_name("archive_map.db")
-HASH = re.compile(rb"(?<![0-9a-f])([0-9a-f]{32})(?![0-9a-f])", re.IGNORECASE)
-FILE = re.compile(rb"^ *([0-9]+)\|\./(.+)$")
-SIZE = re.compile(rb"^ *\|[^\r\n]*\(([0-9,]+)\)$")
+HASH = re.compile(r"(?<![0-9a-f])([0-9a-f]{32})(?![0-9a-f])", re.IGNORECASE)
 
 
 def entries(path, btih):
-    """Stream aria2's own one-based selection order. Consume through EOF."""
-    with subprocess.Popen(
-        ["aria2c", "--no-conf", "--show-files=true", str(path.resolve())],
-        env={**os.environ, "LC_ALL": "C"},
-        stdout=subprocess.PIPE,
-    ) as proc:
-        try:
-            seen = False
-            index = 0
-            for raw in proc.stdout:
-                line = raw.rstrip(b"\r\n")
-                if line.startswith(b"Info Hash: "):
-                    if seen or line[11:].lower() != btih.encode():
-                        raise ValueError("Torrent infohash mismatch")
-                    seen = True
-                    continue
-                match = FILE.fullmatch(line)
-                if not match:
-                    continue
-                index += 1
-                if not seen or int(match[1]) != index:
-                    raise ValueError("Invalid torrent file order")
-                size = SIZE.fullmatch(next(proc.stdout, b"").rstrip(b"\r\n"))
-                if not size:
-                    raise ValueError("Missing torrent file length")
-                name = match[2].rsplit(b"/", 1)[-1]
-                candidates = HASH.findall(name)
-                if len(candidates) != 1:
-                    continue
-                ext = re.search(rb"[.]([a-zA-Z0-9]{1,12})$", name)
-                yield (
-                    index,
-                    int(size[1].replace(b",", b"")),
-                    candidates[0].decode().lower(),
-                    ext[1].decode().lower() if ext else "",
-                )
-            if proc.wait() or not seen or not index:
-                raise ValueError("Incomplete torrent listing")
-        finally:
-            if proc.poll() is None:
-                proc.kill()
+    """Yield `(1-based index, size, md5, ext)` directly from the `.torrent` bencode."""
+    manifest = parse_torrent_file(path, expected_btih=btih)
+    if not manifest.files:
+        raise ValueError("Incomplete torrent listing")
+    for entry in manifest.files:
+        name = entry.path.rsplit("/", 1)[-1]
+        candidates = HASH.findall(name)
+        if len(candidates) != 1:
+            continue
+        ext = re.search(r"[.]([a-zA-Z0-9]{1,12})$", name)
+        yield (
+            entry.index,
+            entry.length,
+            candidates[0].lower(),
+            ext[1].lower() if ext else "",
+        )
 
 
 def select(path, hit):

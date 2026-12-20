@@ -8,7 +8,9 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+from bencode_torrent import parse_torrent_file
 from manifests import verify
+import qbit_backend
 
 
 def select(path, hit):
@@ -94,6 +96,18 @@ def destination(hit, folder):
 def transfer(path, index, stage, timeout, local=False):
     stage = stage.resolve()
     payload = stage / "book"
+    if not local and qbit_backend.backend_mode() == "qbit":
+        manifest = parse_torrent_file(path)
+        entry = manifest.file_by_index(index)
+        client = qbit_backend.get_client()
+        return client.fetch_byte_range(
+            Path(path),
+            manifest.btih,
+            entry.offset,
+            entry.length,
+            payload,
+            timeout=timeout,
+        )
     options = (
         [
             "--disable-ipv6=true",
@@ -134,6 +148,55 @@ def download(path, hit, folder, timeout=600, *, local=False):
     target = destination(hit, folder)
     if target.exists() or target.is_symlink():
         raise FileExistsError(f"Already exists: {target}")
+    # Support direct sub-file byte-offset retrieval (e.g. Anna's Archive torrents_byteoffsets
+    # or pilimi-zlib2 .tar.index.sqlite!)
+    byte_off = hit.get("byte_offset")
+    byte_len = hit.get("byte_length")
+    if (
+        (byte_off is None or byte_len is None)
+        and not local
+        and qbit_backend.backend_mode() == "qbit"
+        and hit.get("name")
+        and hit.get("source_id") is not None
+    ):
+        import aa_local
+
+        resolved = aa_local.lookup_pilimi_tar_offset(hit["name"], hit["source_id"])
+        if resolved is not None:
+            byte_off, byte_len = resolved
+
+    if byte_off is not None and byte_len is not None:
+        offset = int(byte_off)
+        size = int(byte_len)
+        folder.mkdir(parents=True, exist_ok=True)
+        if shutil.disk_usage(folder).free < size + 512 * 1024**2:
+            raise OSError("Insufficient space for this file and 512 MiB of headroom")
+        with tempfile.TemporaryDirectory(dir=folder, prefix=".swarmholler-") as tmp:
+            stage = Path(tmp).resolve()
+            payload = stage / "book"
+            client = qbit_backend.get_client()
+            client.fetch_byte_range(
+                Path(path) if path else None,
+                hit["btih"],
+                offset,
+                size,
+                payload,
+                timeout=timeout,
+            )
+            if (
+                payload.is_symlink()
+                or not payload.is_file()
+                or payload.stat().st_size != size
+            ):
+                raise ValueError("Selected byte range missing or wrong size")
+            with payload.open("rb") as stream:
+                digest = hashlib.file_digest(stream, "md5").hexdigest()
+            if digest != hit["md5"]:
+                raise ValueError("Catalog MD5 mismatch. Download discarded.")
+            payload.chmod(0o600)
+            os.link(payload, target)
+        return target
+
     index, size = select(path, hit)
     folder.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(folder).free < size + 512 * 1024**2:

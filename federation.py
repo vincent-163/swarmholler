@@ -11,6 +11,7 @@ import aa_dois
 ROOT = Path(__file__).resolve().parent
 LOCAL = {
     "native": "native_aa",
+    "aa_meta": "aa_local",
     "books": "swarmholler",
     "libgen": "libgen",
     "zlib3": "zlib3",
@@ -18,12 +19,18 @@ LOCAL = {
     "arxiv": "arxiv_index",
 }
 DATABASES = {
-    k: ROOT / (("arxiv" if k == "arxiv" else v) + ".db") for k, v in LOCAL.items()
+    k: ROOT / (("arxiv" if k == "arxiv" else "aa_meta" if k == "aa_meta" else v) + ".db")
+    for k, v in LOCAL.items()
 }
 
 
 def installed():
-    return [key for key, path in DATABASES.items() if path.is_file()]
+    import aa_local
+
+    keys = [key for key, path in DATABASES.items() if path.is_file()]
+    if "aa_meta" not in keys and aa_local.live_aa_url():
+        keys.insert(0, "aa_meta")
+    return keys
 
 
 def merge(groups):
@@ -142,6 +149,13 @@ def sources(book_search, digest):
     for r in archive_map.lookup(digest):
         r.update(
             source_id="file:" + r["btih"] + ":" + str(r["index"]), format=r["extension"]
+        )
+        hits.append(r)
+    import aa_local
+
+    for r in aa_local.lookup_byteoffset_md5(digest):
+        r.update(
+            source_id=f"offset:{r['btih']}:{r['byte_offset']}:{r['byte_length']}",
         )
         hits.append(r)
     return hits

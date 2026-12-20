@@ -242,6 +242,12 @@
         "Imported shards of the Anna’s Archive database export.",
         ["Cryptography", "Quantum optics"],
       ],
+      aa_meta: [
+        "Anna’s Archive Index",
+        "Title, author, ISBN or MD5",
+        "Local Anna’s Archive metadata & live mirror index with piece-selective rust-qbit downloads.",
+        ["Linear algebra", "Cryptography", "Ursula Le Guin"],
+      ],
       zlib3: [
         "Z-Library 3",
         "Title, author or MD5",
@@ -483,8 +489,16 @@
                 if (!response.ok) throw Error();
                 const data = await response.json();
                 notice.textContent = data.error || "Saved to " + data.path;
-                if (data.error) button.disabled = false;
-                else button.textContent = "Saved";
+                if (data.error) {
+                  button.disabled = false;
+                } else {
+                  button.textContent = "Saved";
+                  if (data.download_url) {
+                    const dl = add(a, "a", "Download file ↓");
+                    dl.href = data.download_url;
+                    dl.download = "";
+                  }
+                }
               } catch {
                 notice.textContent =
                   "Could not reach the local download service.";

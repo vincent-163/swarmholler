@@ -50,8 +50,11 @@ def report():
     for k in federation.installed():
         if k == "native":
             continue
+        db_path = federation.DATABASES[k]
+        if not db_path.is_file():
+            continue
         with closing(
-            sqlite3.connect(federation.DATABASES[k].as_uri() + "?mode=ro", uri=True)
+            sqlite3.connect(db_path.as_uri() + "?mode=ro", uri=True)
         ) as db:
             table = "papers" if k in ("arxiv", "iacr") else "books"
             data[k] = db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]

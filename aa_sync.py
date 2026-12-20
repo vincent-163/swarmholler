@@ -17,6 +17,8 @@ from pathlib import Path
 
 import manifests
 import native_aa
+import qbit_backend
+from bencode_torrent import parse_torrent_file
 
 BASE = Path(__file__).resolve().parent
 DATA = BASE / "aa-index"
@@ -103,6 +105,28 @@ def _transfer(folder, ids, listing, headroom):
         raise OSError(
             f"Paused before {ids}. Need {(need + headroom) / GIB:.1f} GiB free including import headroom."
         )
+    if qbit_backend.backend_mode() == "qbit":
+        manifest = parse_torrent_file(META, expected_btih=BTIH)
+        client = qbit_backend.get_client()
+        for i, p in zip(ids, paths):
+            if p.is_file() and p.stat().st_size == listing[i][1]:
+                continue
+            p.parent.mkdir(parents=True, exist_ok=True)
+            entry = manifest.file_by_index(i)
+            tmp = p.with_name(p.name + ".part")
+            client.fetch_byte_range(
+                META,
+                BTIH,
+                entry.offset,
+                entry.length,
+                tmp,
+                timeout=7200,
+                keep_seeding=False,
+            )
+            if tmp.stat().st_size != listing[i][1]:
+                raise ValueError("Unexpected size: " + p.name)
+            tmp.replace(p)
+        return paths
     subprocess.run(
         [
             "aria2c",
