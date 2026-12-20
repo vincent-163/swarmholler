@@ -369,28 +369,46 @@ def search_live_aa(q: str = "", title: str = "", author: str = "", offset: int =
     base = live_aa_url()
     if not base:
         return []
-    query = " ".join(x for x in (q.strip(), title.strip(), author.strip()) if x).strip()
-    if not query:
+    q_s = q.strip()
+    t_s = title.strip()
+    a_s = author.strip()
+    if not (q_s or t_s or a_s):
         return []
-    # Support direct Elasticsearch index query (e.g. http://127.0.0.1:9200/aarecords)
-    if ":9200" in base or base.endswith("/aarecords"):
+    # Support direct Elasticsearch index query (e.g. http://127.0.0.1:9200/aarecords__*)
+    if ":9200" in base or "/aarecords" in base:
         url = base if base.endswith("/_search") else f"{base}/_search"
+        must: list[dict[str, Any]] = []
+        if q_s:
+            if m := re.fullmatch(r"(?:md5:)?([0-9a-f]{32})", q_s, re.I):
+                must.append({"ids": {"values": [f"md5:{m[1].lower()}"]}})
+            else:
+                must.append(
+                    {
+                        "multi_match": {
+                            "query": q_s,
+                            "fields": [
+                                "search_only_fields.search_title^4",
+                                "search_only_fields.search_author^3",
+                                "search_only_fields.search_text^2",
+                                "search_only_fields.search_isbn13^3",
+                                "search_only_fields.search_doi^3",
+                                "search_only_fields.search_original_filename",
+                                "search_only_fields.search_publisher",
+                                "search_only_fields.search_description_comments",
+                            ],
+                        }
+                    }
+                )
+        if t_s:
+            must.append({"match": {"search_only_fields.search_title": t_s}})
+        if a_s:
+            must.append({"match": {"search_only_fields.search_author": a_s}})
+        es_query: dict[str, Any] = must[0] if len(must) == 1 else {"bool": {"must": must}}
         payload = json.dumps(
             {
                 "from": offset,
                 "size": limit,
-                "query": {
-                    "multi_match": {
-                        "query": query,
-                        "fields": [
-                            "file_unified_data.title_best^3",
-                            "file_unified_data.author_best^2",
-                            "id",
-                            "file_unified_data.identifiers_unified.isbn13",
-                            "file_unified_data.identifiers_unified.doi",
-                        ],
-                    }
-                },
+                "query": es_query,
             }
         ).encode("utf-8")
         req = urllib.request.Request(
@@ -406,19 +424,21 @@ def search_live_aa(q: str = "", title: str = "", author: str = "", offset: int =
         for item in data.get("hits", {}).get("hits", []):
             src = item.get("_source") or {}
             ud = src.get("file_unified_data") or {}
+            sf = src.get("search_only_fields") or {}
             rid = str(src.get("id") or item.get("_id") or "")
             md5 = rid[4:] if rid.startswith("md5:") and len(rid) == 36 else ""
+            langs = ud.get("most_likely_language_codes") or sf.get("search_most_likely_language_code") or []
             hits.append(
                 {
                     "source_id": rid or f"es:{md5}",
                     "md5": md5,
-                    "title": ud.get("title_best") or "",
-                    "author": ud.get("author_best") or "",
-                    "year": str(ud.get("year_best") or ""),
-                    "lang": ",".join(ud.get("most_likely_language_codes") or []),
-                    "format": ud.get("extension_best") or "",
-                    "content_type": ud.get("content_type_best") or "",
-                    "filesize": ud.get("filesize_best") or 0,
+                    "title": ud.get("title_best") or sf.get("search_title") or "",
+                    "author": ud.get("author_best") or sf.get("search_author") or "",
+                    "year": str(ud.get("year_best") or sf.get("search_year") or ""),
+                    "lang": ",".join(langs) if isinstance(langs, list) else str(langs),
+                    "format": ud.get("extension_best") or sf.get("search_extension") or "",
+                    "content_type": ud.get("content_type_best") or sf.get("search_content_type") or "",
+                    "filesize": ud.get("filesize_best") or sf.get("search_filesize") or 0,
                 }
             )
         return hits
