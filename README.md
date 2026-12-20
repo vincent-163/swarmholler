@@ -64,6 +64,16 @@ This fork extends Swarmholler with:
     ```
   - Import `torrents_byteoffsets_records` into `byteoffsets.db`, or point `pilimi_derived_dir` at `pilimi-zlib2-derived/` (`*.tar.index.sqlite`) for sub-file byte-offset piece selection.
   - Optional live search against a locally deployed Anna's Archive Elasticsearch endpoint (`SWARMHOLLER_AA_URL`).
+- **Swarmholler piece pinning & Anna's Archive preservation maintainer (`import_all_aa_torrents.py`, `aa_maintainer.py`)**:
+  - `import_all_aa_torrents.py`: Batch-imports all non-obsolete Anna's Archive torrents from `aa-index/torrents.json` into `rust-qbit` with all pieces initially set to Don't Download (`0`).
+  - `qbit_backend.py`: Persists every piece range requested/read through Swarmholler in `pinned_pieces.db` and elevates it to Highest priority (`7`).
+  - `aa_maintainer.py`: Continuously maintains piece priorities based on live peer piece lists (`GET /api/v2/torrents/peerPieces`):
+    - Swarmholler pinned pieces -> Highest (`7`, exempt from GC)
+    - `0` peers -> Normal (`4`)
+    - `1` peer -> Low (`1`)
+    - `>= 2` peers -> Don't Download (`0`)
+    - When disk usage exceeds `--gc-threshold-tib` (default 70 TiB), explicitly prunes via `POST /api/v2/torrents/prunePieces` ONLY `priority == 0` pieces with `>= 3` peers offering them, ordered by highest upload count first.
+    - When disk usage exceeds `--pause-threshold-tib` (default 100 TiB), pauses downloads via `POST /api/v2/transfer/setDownloadsPaused` while keeping seeding and peer observation active.
 - **LAN Web UI hosting**: Run `./swarmholler --serve --host 0.0.0.0 --port 8743` with direct browser download links (`/downloads/<md5>.<ext>`).
 
 Configure via environment variables (`SWARMHOLLER_QBIT_URL`, `SWARMHOLLER_QBIT_USER`, `SWARMHOLLER_QBIT_PASS`, `SWARMHOLLER_BT_BACKUP_DIR`, `SWARMHOLLER_PILIMI_DERIVED_DIR`, `SWARMHOLLER_AA_URL`) or a git-ignored `swarmholler.local.json` file.

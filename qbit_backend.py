@@ -23,11 +23,13 @@ import http.cookiejar
 import json
 import os
 import shutil
+import sqlite3
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -36,7 +38,59 @@ from bencode_torrent import parse_torrent_bytes, parse_torrent_file
 
 ROOT = Path(__file__).resolve().parent
 LOCAL_CONFIG_PATH = ROOT / "swarmholler.local.json"
+DEFAULT_PINS_DB = ROOT / "pinned_pieces.db"
 CHUNK_SIZE = 8 * 1024 * 1024  # 8 MiB streaming reads from /api/v2/torrents/pieceData
+
+
+def pins_db_path() -> Path:
+    cfg = _load_local_config()
+    raw = (os.environ.get("SWARMHOLLER_PINS_DB") or cfg.get("pins_db") or "").strip()
+    return Path(raw) if raw else DEFAULT_PINS_DB
+
+
+def record_pinned_pieces(
+    btih: str,
+    first_piece: int,
+    last_piece: int,
+    *,
+    reason: str = "swarmholler",
+    db_path: Path | None = None,
+) -> None:
+    """Persist historically requested/read Swarmholler pieces so the maintainer keeps them at highest priority (7)."""
+    path = db_path or pins_db_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    now = int(time.time())
+    with closing(sqlite3.connect(path, timeout=30)) as db:
+        db.executescript(
+            """
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS pinned_pieces(
+                btih TEXT NOT NULL,
+                piece_idx INTEGER NOT NULL,
+                pinned_at INTEGER NOT NULL,
+                reason TEXT NOT NULL,
+                PRIMARY KEY(btih, piece_idx)
+            ) WITHOUT ROWID;
+            """
+        )
+        rows = [(btih.lower(), p, now, reason) for p in range(first_piece, last_piece + 1)]
+        with db:
+            db.executemany(
+                "INSERT OR REPLACE INTO pinned_pieces(btih, piece_idx, pinned_at, reason) VALUES(?,?,?,?)",
+                rows,
+            )
+
+
+def load_pinned_pieces(db_path: Path | None = None) -> dict[str, set[int]]:
+    """Return `{btih: {piece_idx, ...}}` for all historically pinned Swarmholler pieces."""
+    path = db_path or pins_db_path()
+    if not path.is_file():
+        return {}
+    out: dict[str, set[int]] = {}
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+        for btih, pidx in db.execute("SELECT btih, piece_idx FROM pinned_pieces"):
+            out.setdefault(btih, set()).add(int(pidx))
+    return out
 
 
 def _load_local_config() -> dict[str, Any]:
@@ -266,6 +320,62 @@ class QBitClient:
         raw = self.post_form("/api/v2/torrents/piecePrio", params)
         return json.loads(raw.decode("utf-8"))
 
+    def set_piece_prio_ranges(
+        self, btih: str, ranges: list[list[int] | tuple[int, int, int]]
+    ) -> dict[str, Any]:
+        payload = json.dumps({"hash": btih.lower(), "ranges": ranges}).encode("utf-8")
+        raw = self._request(
+            "POST",
+            "/api/v2/torrents/piecePrio",
+            data=payload,
+            headers={"Content-Type": "application/json"},
+            timeout=60,
+        )
+        return json.loads(raw.decode("utf-8"))
+
+    def get_peer_pieces(self, btih: str, fmt: str = "ranges") -> dict[str, Any]:
+        return self.get_json(
+            f"/api/v2/torrents/peerPieces?hash={btih.lower()}&format={fmt}"
+        )
+
+    def get_piece_uploads(
+        self, btih: str, *, prunable: bool = False, show_all: bool = False
+    ) -> dict[str, Any]:
+        q = f"/api/v2/torrents/pieceUploads?hash={btih.lower()}"
+        if prunable:
+            q += "&prunable=1"
+        if show_all:
+            q += "&all=1"
+        return self.get_json(q)
+
+    def prune_pieces(
+        self,
+        btih: str,
+        *,
+        pieces: str | None = None,
+        max_bytes: int | None = None,
+        force: bool = False,
+    ) -> dict[str, Any]:
+        params: dict[str, str] = {"hash": btih.lower()}
+        if pieces is not None:
+            params["pieces"] = pieces
+        if max_bytes is not None:
+            params["max_bytes"] = str(max_bytes)
+        if force:
+            params["force"] = "1"
+        raw = self.post_form("/api/v2/torrents/prunePieces", params, timeout=120)
+        return json.loads(raw.decode("utf-8"))
+
+    def set_downloads_paused(self, paused: bool) -> dict[str, Any]:
+        raw = self.post_form(
+            "/api/v2/transfer/setDownloadsPaused",
+            {"paused": "true" if paused else "false"},
+        )
+        return json.loads(raw.decode("utf-8"))
+
+    def get_downloads_paused(self) -> bool:
+        return bool(self.get_json("/api/v2/transfer/downloadsPaused").get("downloads_paused"))
+
     def set_force_start(self, btih: str, enabled: bool) -> None:
         self.post_form(
             "/api/v2/torrents/setForceStart",
@@ -438,6 +548,12 @@ class QBitClient:
             last_p = (offset + length - 1) // pl
 
         piece_spec = f"{first_p}-{last_p}" if first_p != last_p else str(first_p)
+        # Always persist Swarmholler-requested pieces as pinned (highest priority = 7)
+        try:
+            record_pinned_pieces(btih, first_p, last_p, reason="swarmholler")
+        except Exception:
+            pass
+
         existing = self.get_torrent(btih)
         added_here = False
         prev_forced = bool(existing.get("force_start")) if existing else False
@@ -454,15 +570,18 @@ class QBitClient:
                     wanted_pieces=piece_spec,
                     forced=True,
                 )
+                self.set_piece_prio(
+                    btih, pieces=piece_spec, priority=7, exclusive=False
+                )
                 added_here = True
             else:
+                # Elevate requested pieces to highest priority (7) even if already downloaded
+                self.set_piece_prio(
+                    btih, pieces=piece_spec, priority=7, exclusive=False
+                )
                 compact = self.get_piece_prio_compact(btih)
                 if is_piece_range_covered(compact.get("have_ranges", []), first_p, last_p):
                     return self.stream_piece_data(btih, offset, length, dest_path)
-                # Ensure the needed pieces are marked wanted without dropping existing wanted pieces
-                self.set_piece_prio(
-                    btih, pieces=piece_spec, priority=1, exclusive=False
-                )
                 if existing.get("state", "").startswith("stopped"):
                     self.start_torrent(btih)
                 if not prev_forced:

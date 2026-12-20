@@ -5,6 +5,7 @@ import unittest
 
 from bencode_torrent import parse_torrent_bytes
 from qbit_backend import is_piece_range_covered
+import aa_maintainer
 
 
 def _bencode(v) -> bytes:
@@ -63,6 +64,89 @@ class TestBencodeAndQBit(unittest.TestCase):
         self.assertFalse(is_piece_range_covered([[0, 4], [6, 10]], 2, 8))
         self.assertTrue(is_piece_range_covered([[3, 3]], 3, 3))
         self.assertFalse(is_piece_range_covered([], 0, 0))
+
+    def test_maintainer_priority_rules(self):
+        # 10 pieces:
+        #   0-1: 0 peers -> Normal (4)
+        #   2-3: 1 peer  -> Low (1)
+        #   4-7: 2 peers -> Skip (0)
+        #   8-9: 3 peers -> Skip (0)
+        #   piece 5 is Swarmholler-pinned -> Highest (7)!
+        snaps = {
+            "p1": aa_maintainer.PeerSnapshot([[2, 9]], 100.0),
+            "p2": aa_maintainer.PeerSnapshot([[4, 9]], 100.0),
+            "p3": aa_maintainer.PeerSnapshot([[8, 9]], 100.0),
+        }
+        counts = aa_maintainer.expand_ranges_to_counts(snaps, 10)
+        self.assertEqual(counts, [0, 0, 1, 1, 2, 2, 2, 2, 3, 3])
+        rle = aa_maintainer.compute_desired_prio_rle(
+            10, counts, pinned={5}, has_peer_observations=True, tracker_seeds=3
+        )
+        self.assertEqual(
+            rle,
+            [
+                [0, 1, 4],  # 0 peers -> Normal
+                [2, 3, 1],  # 1 peer  -> Low
+                [4, 4, 0],  # 2 peers -> Skip
+                [5, 5, 7],  # Swarmholler pinned -> Highest
+                [6, 9, 0],  # 2-3 peers -> Skip
+            ],
+        )
+
+    def test_maintainer_gc_requires_3_peers_and_orders_by_uploads(self):
+        class FakeClient:
+            def __init__(self):
+                self.pruned = []
+
+            def get_piece_uploads(self, btih, prunable=False):
+                # Pieces 4 (2 peers, 10 uploads), 5 (pinned, 3 peers, 99 uploads),
+                # 8 (3 peers, 1 upload), 9 (3 peers, 5 uploads)
+                return {
+                    "pieces": [
+                        {"index": 4, "have": True, "prio": 0, "upload_count": 10.0, "uploaded_bytes": 1000, "piece_len": 100},
+                        {"index": 5, "have": True, "prio": 0, "upload_count": 99.0, "uploaded_bytes": 9900, "piece_len": 100},
+                        {"index": 8, "have": True, "prio": 0, "upload_count": 1.0, "uploaded_bytes": 100, "piece_len": 100},
+                        {"index": 9, "have": True, "prio": 0, "upload_count": 5.0, "uploaded_bytes": 500, "piece_len": 100},
+                    ]
+                }
+
+            def get_peer_pieces(self, btih, fmt="ranges"):
+                return {
+                    "num_pieces": 10,
+                    "peers": {
+                        "1.1.1.1:1": {"have_ranges": [[4, 9]]},
+                        "2.2.2.2:1": {"have_ranges": [[4, 9]]},
+                        "3.3.3.3:1": {"have_ranges": [[5, 5], [8, 9]]},
+                    },
+                }
+
+            def prune_pieces(self, btih, pieces=None):
+                self.pruned.append((btih, pieces))
+                return {"pruned_pieces": 2, "reclaimed_bytes": 200}
+
+        fc = FakeClient()
+        m = aa_maintainer.AnnaMaintainer(
+            fc,
+            categories={"anna-all"},
+            disk_path="/",
+            gc_threshold_tib=70.0,
+            gc_target_tib=69.0,
+            pause_threshold_tib=100.0,
+            resume_threshold_tib=99.0,
+            gc_min_peers=3,
+            peer_ttl_sec=600.0,
+        )
+        pruned, reclaimed, eligible = m._run_gc(
+            [{"hash": "a" * 40, "has_metadata": True, "category": "anna-all"}],
+            pins_by_hash={"a" * 40: {5}},
+            target_reclaim_bytes=500,
+            now=100.0,
+        )
+        # Only pieces 8 and 9 are eligible (piece 4 has only 2 peers; piece 5 is pinned!)
+        self.assertEqual(eligible, 2)
+        self.assertEqual(pruned, 2)
+        self.assertEqual(reclaimed, 200)
+        self.assertEqual(fc.pruned, [("a" * 40, "8-9")])
 
 
 if __name__ == "__main__":
